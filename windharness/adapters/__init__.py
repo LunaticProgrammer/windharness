@@ -257,3 +257,35 @@ def _kind(value: Any) -> ActionKind:
 
 # Real local model support. Imported last to avoid a circular import.
 from windharness.ollama import OllamaAdapter, OllamaError, OllamaNotRunning  # noqa: E402,F401
+
+# Drop-in tool-call adapters for LangGraph and MCP. Optional extras only:
+# neither framework is imported unless it is installed and a tool needs it.
+from windharness.adapters._common import BlockedToolCallError, ConsentDeniedError  # noqa: E402
+from windharness.adapters.langgraph import (  # noqa: E402
+    LangGraphGuard,
+    wrap_langgraph_tool,
+    wrap_langgraph_tools,
+)
+from windharness.adapters.mcp import (  # noqa: E402
+    BlockedMCPResult,
+    GuardedMCPSession,
+    wrap_mcp_session,
+)
+
+__all__ = [
+    "Adapter",
+    "BlockedMCPResult",
+    "BlockedToolCallError",
+    "CallableAdapter",
+    "ConsentDeniedError",
+    "GuardedMCPSession",
+    "LangGraphAdapter",
+    "LangGraphGuard",
+    "OllamaAdapter",
+    "OllamaError",
+    "OllamaNotRunning",
+    "RunContext",
+    "wrap_langgraph_tool",
+    "wrap_langgraph_tools",
+    "wrap_mcp_session",
+]

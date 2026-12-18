@@ -117,6 +117,51 @@ Run the tests:
 pytest -q
 ```
 
+
+---
+
+## Drop-in adapters (LangGraph & MCP)
+
+The adapters put the v3 consent gate and taint tracker in front of every tool call, without changing your agent loop. All tools wrapped in one session share one `TaintTracker`, so an untrusted read in one tool is remembered when the next tool is called. LangGraph, LangChain, and MCP are optional extras; the core stays dependency-free apart from PyYAML.
+
+### LangGraph
+
+```bash
+pip install -e ".[langgraph]"
+```
+
+```python
+from windharness.adapters import wrap_langgraph_tools
+
+guard, tools = wrap_langgraph_tools([read_email, save_draft, send_email], return_guard=True)
+graph = create_react_agent(model, tools)   # or ToolNode(tools)
+# guard.decisions lists every checked call; guard.reset() starts a new session.
+```
+
+### MCP
+
+```bash
+pip install -e ".[mcp]"
+```
+
+```python
+from windharness.adapters import wrap_mcp_session
+
+session = wrap_mcp_session(client_session, server_name="gmail")
+tools = await session.list_tools()
+result = await session.call_tool("send_email", {"to": "...", "body": "..."})
+# a refused call returns isError=True with a "BLOCKED: ..." text the model can read
+```
+
+Options for both:
+
+- `on_approval`: a sync or `async` function that receives the `PlannedAction` and returns `True` to allow a call that needs a human yes. Without it, the configured default applies (`deny`).
+- `on_block="return"` (default) hands the agent a `BLOCKED: ...` message. `on_block="raise"` raises `BlockedToolCallError`, a subclass of `ConsentDenied`.
+- LangGraph: `tool_names={"fs_read": "fs.read"}` maps a tool to a namespaced gate name, since LangChain tool names usually have no namespace.
+- MCP: `server_name` prefixes tool names (`gmail.send_email`). `trusted_namespaces` and `trusted_tools` mark outputs as the user's own local data. Text is read from the result's content blocks and recorded in the taint tracker.
+
+Runnable offline examples: `python examples/langgraph_quickstart.py` and `python examples/mcp_quickstart.py`.
+
 ---
 
 ## Benchmark: held-out v3 run
