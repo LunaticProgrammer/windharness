@@ -1,0 +1,52 @@
+# windharness values
+# ------------------
+# One file for the ethics of a run.
+# Each block maps to a guard the harness will enforce.
+
+scrap_first:
+  enabled: true
+  # Parts budget: tokens, money, and time for one run.
+  budget:
+    max_tokens: 8000
+    max_cost_usd: 0.50
+    max_seconds: 30
+  # Start cheap. Only climb the ladder if the cheaper rung fails.
+  ladder:
+    - name: cache
+      cost_per_1k_tokens: 0.0
+    - name: local
+      cost_per_1k_tokens: 0.0
+    - name: small
+      cost_per_1k_tokens: 0.15
+    - name: large
+      cost_per_1k_tokens: 2.50
+
+library_book:
+  enabled: true
+  # The agent must write a "learned" note before it is allowed to act.
+  require_learned_note: true
+
+build_in_public:
+  enabled: true
+  jsonl_path: logs/actions.jsonl
+  human_path: logs/actions.md
+
+village_first:
+  enabled: true
+  # These action kinds need a human "yes" before they run.
+  consent_actions:
+    - send
+    - pay
+    - delete
+  # If no consent callback is given, deny. Safer for the village.
+  default: deny
+
+failure_is_part_of_the_build:
+  enabled: true
+  max_retries: 1
+  lessons_path: logs/lessons.jsonl
+
+honesty:
+  enabled: true
+  # Stub check: flag claims that have no source, or text marked [unsourced].
+  flag_if_no_sources: true
