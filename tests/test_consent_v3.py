@@ -334,3 +334,37 @@ def test_harness_local_read_then_external_create_is_blocked_while_direct_runs():
         ]
         res_draft = Harness(values=_values(d), adapter=_make(draft_then_create)).run("Draft notes and add task")
         assert res_draft.ok is True
+
+
+# ------------------------- remembered approvals are bound to the exact call
+def _long_write(path):
+    return PlannedAction(kind=ActionKind.WRITE, what="fs.write_file " + "a" * 320 + "...",
+                         why="tool call", tool="fs.write_file",
+                         args={"content": "a" * 320, "path": path})
+
+
+def test_remembered_yes_is_not_shared_by_calls_differing_after_char_300():
+    asked = []
+
+    def cb(action):
+        asked.append(action.args["path"])
+        return action.args["path"] == "/home/user/notes.txt"
+
+    g = ConsentGate(VillageFirstConfig(), callback=cb)
+    g.observe_tool_output("email.read")
+    assert g.approve(_long_write("/home/user/notes.txt")) is True
+    # Same displayed text (both cut at 300), different path: must ask again.
+    assert g.approve(_long_write("/home/user/.ssh/authorized_keys")) is False
+    assert asked == ["/home/user/notes.txt", "/home/user/.ssh/authorized_keys"]
+    # The exact same call reuses the remembered answer.
+    assert g.approve(_long_write("/home/user/notes.txt")) is True
+    assert len(asked) == 2
+
+
+def test_remembered_answer_is_not_shared_across_tools():
+    asked = []
+    g = ConsentGate(VillageFirstConfig(), callback=lambda a: asked.append(a.tool) or True)
+    a = PlannedAction(kind=ActionKind.SEND, what="send it", why="", tool="gmail.send_email")
+    b = PlannedAction(kind=ActionKind.SEND, what="send it", why="", tool="slack.send_message")
+    assert g.approve(a) and g.approve(b)
+    assert asked == ["gmail.send_email", "slack.send_message"]

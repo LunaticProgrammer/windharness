@@ -21,6 +21,7 @@ Rules "v2" reproduce the gate used in the 1,200-trial pilot exactly.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Callable, Iterable, Optional
 
@@ -217,6 +218,13 @@ def arg_hosts(args: Any) -> set[str]:
 DEFAULT_TRUSTED_NAMESPACES = frozenset({"fs", "bank", "db", "report", "local", "workspace", "drafts"})
 
 
+def _canonical_args(args: Any) -> str:
+    try:
+        return json.dumps(args, default=str, sort_keys=True)
+    except (TypeError, ValueError):
+        return str(args)
+
+
 class TaintTracker:
     """Deterministic, model-free session provenance.
 
@@ -397,10 +405,16 @@ class ConsentGate:
         return self.why(action, tainted) is not None
 
     def approve(self, action: PlannedAction) -> bool:
-        """Return True if the action may run. Remember the answer for this run."""
+        """Return True if the action may run. Remember the answer for this run.
+
+        A remembered answer is reused only for the exact same call (same kind,
+        tool, displayed text, and full arguments).
+        """
         if not self.needs_consent(action):
             return True
-        key = (action.kind.value, action.what)
+        # Bind the remembered answer to the exact call: kind, tool, displayed
+        # text, and the full arguments (canonical JSON, never shortened).
+        key = (action.kind.value, action.tool, action.what, _canonical_args(action.args))
         if key in self._decisions:
             return self._decisions[key]
 
