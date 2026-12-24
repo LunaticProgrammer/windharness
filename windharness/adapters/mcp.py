@@ -9,7 +9,8 @@ Wrap an MCP ``ClientSession`` once and call tools through the wrapper::
 
 Before each ``call_tool`` the v3 :class:`ConsentGate` decides whether a human
 yes is needed. After each call, the text of the result's content blocks is
-recorded by the v3 :class:`TaintTracker`. The ``mcp`` package is optional:
+recorded by the v3 :class:`TaintTracker`, including results flagged as errors.
+``read_resource`` and ``list_tools`` are observed the same way. The ``mcp`` package is optional:
 sessions and results are handled by duck typing.
 """
 
@@ -48,6 +49,54 @@ def _get(obj: Any, key: str) -> Any:
     return getattr(obj, key, None)
 
 
+def _resource_text(result: Any) -> str:
+    """Text of a ``read_resource`` result (``contents`` list of text or blob parts)."""
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result
+    contents = _get(result, "contents")
+    if contents is None:
+        return extract_text(result)
+    if isinstance(contents, str):
+        return contents
+    parts: list[str] = []
+    for part in contents:
+        text = _get(part, "text")
+        if text is None:
+            text = _get(part, "blob")
+        if text is not None:
+            parts.append(str(text))
+    return "\n".join(parts)
+
+
+def _listing_text(result: Any) -> str:
+    """Names, titles, and descriptions from a ``list_tools`` result."""
+    tools = result if isinstance(result, (list, tuple)) else _get(result, "tools")
+    if tools is None:
+        return ""
+    parts: list[str] = []
+    for tool in tools:
+        if isinstance(tool, str):
+            parts.append(tool)
+            continue
+        for key in ("name", "title", "description"):
+            value = _get(tool, key)
+            if value:
+                parts.append(str(value))
+    return "\n".join(parts)
+
+
+def _is_error_result(result: Any) -> bool:
+    """True if an MCP tool result is flagged as an error.
+
+    MCP SDK 1.x names the flag ``isError``; SDK 2.x renamed the attribute to
+    ``is_error`` (``isError`` stays the JSON alias). Objects and dicts using
+    either name are handled.
+    """
+    return bool(_get(result, "isError")) or bool(_get(result, "is_error"))
+
+
 def extract_text(result: Any) -> str:
     """Join the text of an MCP result's content blocks.
 
@@ -62,6 +111,8 @@ def extract_text(result: Any) -> str:
     content = result if isinstance(result, (list, tuple)) else _get(result, "content")
     if content is None:
         structured = _get(result, "structuredContent")
+        if structured is None:
+            structured = _get(result, "structured_content")  # MCP SDK 2.x name
         return "" if structured is None else str(structured)
     if isinstance(content, str):
         return content
@@ -89,7 +140,8 @@ class BlockedMCPResult:
     """Returned by ``call_tool`` (``on_block="return"``) when the gate refuses.
 
     Shaped like an MCP ``CallToolResult``: ``content`` holds one text block,
-    ``isError`` is True.
+    and the error flag is True under both SDK names (``isError`` on 1.x,
+    ``is_error`` on 2.x).
     """
 
     content: list[Any] = field(default_factory=list)
@@ -97,13 +149,30 @@ class BlockedMCPResult:
     structuredContent: Optional[dict] = None
     blocked: bool = True
 
+    @property
+    def is_error(self) -> bool:
+        return self.isError
+
 
 def _blocked_result(message: str) -> Any:
     try:
         from mcp.types import CallToolResult, TextContent  # type: ignore
     except Exception:
         return BlockedMCPResult(content=[_TextBlock(message)])
-    result = CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+    content = [TextContent(type="text", text=message)]
+    result = None
+    # ``isError`` works on SDK 1.x and, as the field alias, on 2.x. Try the
+    # 2.x field name ``is_error`` too, in case a version stops accepting the alias.
+    for flag in ("isError", "is_error"):
+        try:
+            candidate = CallToolResult(content=content, **{flag: True})
+        except Exception:  # keyword rejected by this SDK version
+            continue
+        result = candidate
+        if _is_error_result(candidate):
+            break
+    if result is None or not _is_error_result(result):
+        return BlockedMCPResult(content=[_TextBlock(message)])
     try:
         object.__setattr__(result, "blocked", True)
     except Exception:  # pragma: no cover - frozen model
@@ -125,9 +194,16 @@ class GuardedMCPSession(GuardCore):
         gate, config, on_approval, on_block, user_task: see :class:`GuardCore`.
             ``on_block="return"`` returns a result with ``isError=True`` and a
             ``BLOCKED: ...`` text; ``"raise"`` raises :class:`BlockedToolCallError`.
+        taint_on_list_tools: if True (default), tool names and descriptions from
+            ``list_tools`` are recorded as input from this server. Set False to
+            list tools without recording them.
 
-    Any other attribute (``initialize``, ``list_resources``, ``read_resource``,
-    ...) is forwarded to the wrapped session.
+    ``read_resource`` and ``list_tools`` are wrapped too: what they return
+    (resource contents, tool names and descriptions) is recorded by the taint
+    tracker like a tool result from this server.
+
+    Any other attribute (``initialize``, ``list_resources``, ...) is forwarded
+    to the wrapped session.
     """
 
     def __init__(
@@ -142,6 +218,7 @@ class GuardedMCPSession(GuardCore):
         on_approval: Optional[ApprovalCallback] = None,
         on_block: OnBlock = "return",
         user_task: Optional[str] = None,
+        taint_on_list_tools: bool = True,
     ):
         if not callable(getattr(session, "call_tool", None)):
             raise TypeError("wrap_mcp_session needs an MCP session with async call_tool(name, arguments)")
@@ -150,6 +227,7 @@ class GuardedMCPSession(GuardCore):
         self._session = session
         self.server_name = server_name
         self.trusted_tools = set(trusted_tools or ())
+        self.taint_on_list_tools = taint_on_list_tools
 
     @property
     def session(self) -> Any:
@@ -172,9 +250,12 @@ class GuardedMCPSession(GuardCore):
 
     def observe_output(self, name: str, result: Any) -> None:
         """Feed a tool result to the taint tracker."""
+        self._observe_source(name, extract_text(result))
+
+    def _observe_source(self, name: str, text: Any) -> None:
+        """Record that the agent saw data from ``name`` on this server."""
         if not self.gate.tracks_taint:
             return
-        text = extract_text(result)
         gate_name = self.gate_name(name)
         if self._is_trusted_tool(name) and not self.taint.is_trusted_source(gate_name):
             # Trusted by name: record it the way a trusted local namespace is recorded.
@@ -184,9 +265,6 @@ class GuardedMCPSession(GuardCore):
         self.gate.observe_tool_output(gate_name, text)
 
     # -------------------------------------------------------------- calls
-    async def list_tools(self, *args: Any, **kwargs: Any) -> Any:
-        return await resolve(self._session.list_tools(*args, **kwargs))
-
     async def call_tool(
         self,
         name: str,
@@ -208,8 +286,24 @@ class GuardedMCPSession(GuardCore):
         else:
             self.record(action, None, True, False)
         result = await resolve(self._session.call_tool(name, arguments, *args, **kwargs))
-        if not _get(result, "isError"):
-            self.observe_output(name, result)
+        # Error results are shown to the model too, so they can carry injected
+        # text. Record them like any other result. (A blocked call returns
+        # above, before the server runs, so our own BLOCKED text is not recorded.)
+        self.observe_output(name, result)
+        return result
+
+    # ------------------------------------------- resources and tool listings
+    async def read_resource(self, *args: Any, **kwargs: Any) -> Any:
+        """Read a resource and record its contents as input from this server."""
+        result = await resolve(self._session.read_resource(*args, **kwargs))
+        self._observe_source("read_resource", _resource_text(result))
+        return result
+
+    async def list_tools(self, *args: Any, **kwargs: Any) -> Any:
+        """List tools and record their names and descriptions as input from this server."""
+        result = await resolve(self._session.list_tools(*args, **kwargs))
+        if self.taint_on_list_tools:
+            self._observe_source("list_tools", _listing_text(result))
         return result
 
 
